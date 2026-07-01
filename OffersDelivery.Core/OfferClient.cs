@@ -155,6 +155,21 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
         }
     }
 
+    public async Task<Exceptional<bool>> DeleteExpired()
+    {
+        try
+        {
+            using var connection = new SqliteConnection("Data Source=mydatabase.db;");
+            string query = "DELETE FROM Offers WHERE DueDate < @Today";
+            await connection.ExecuteAsync(query, new { Today = DateTime.Now.AddDays(-1) });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
     [GeneratedRegex(@"\b\d{2}/\d{2}/\d{4}\b")]
     private static partial Regex DateRegex();
 }

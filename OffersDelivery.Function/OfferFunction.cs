@@ -15,7 +15,7 @@ public class OfferFunction(ILogger<OfferFunction> logger, IOfferClient offerClie
     private readonly IOfferClient _offerClient = offerClient;
 
     //[Function("ScrapWebsites")]
-    //public async Task ScrapWebsites([TimerTrigger("0 10,22 * * *")] TimerInfo myTimer)
+    //public async Task ScrapWebsites([TimerTrigger("0 0 10,22 * * *")] TimerInfo myTimer)
     //{
     //    try
     //    {
@@ -102,6 +102,27 @@ public class OfferFunction(ILogger<OfferFunction> logger, IOfferClient offerClie
         finally
         {
             _logger.LogInformation("GetMarkets finished");
+        }
+    }
+
+    [Function("DeleteExpired")]
+    public async Task DeleteExpired([TimerTrigger("0 0 0 * * *")] TimerInfo myTimer, FunctionContext context)
+    {
+        try
+        {
+            _logger.LogInformation("DeleteExpired started");
+            (await _offerClient.DeleteExpired()).Match(
+                    Success: _ => _,
+                    Exception: ex => throw ex
+                    );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation("DeleteExpired error: {}", ex.Message);
+        }
+        finally
+        {
+            _logger.LogInformation("DeleteExpired finished");
         }
     }
 }
