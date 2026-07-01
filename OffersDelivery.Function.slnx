@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="OffersDelivery.Core/OffersDelivery.Core.csproj" Id="7226ad99-3359-4c70-b6a3-0816b1f89ad6" />
+  <Project Path="OffersDelivery.Function/OffersDelivery.Function.csproj" />
+</Solution>

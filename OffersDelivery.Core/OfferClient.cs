@@ -1,0 +1,160 @@
+﻿using AngleSharp;
+using Dapper;
+using LaYumba.Functional;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
+using OffersDelivery.Core.Dtos;
+using OffersDelivery.Core.Interfaces;
+using OffersDelivery.Core.Models;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace OffersDelivery.Core;
+
+public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
+{
+    private readonly ILogger<OfferClient> _logger = logger;
+
+    public async Task<Exceptional<bool>> ScrapWebsites()
+    {
+        using HttpClient client = new();
+        using var connection = new SqliteConnection("Data Source=mydatabase.db;");
+        await connection.ExecuteAsync(@"
+            CREATE TABLE IF NOT EXISTS Offers (
+                Id TEXT PRIMARY KEY,
+                Market INTEGER NOT NULL,
+                Type INTEGER NOT NULL,
+                Url TEXT NOT NULL,
+                DueDate TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL
+            );");
+        await ScrapRoldao(client, connection);
+        return true;
+    }
+
+    private async Task<Exceptional<bool>> ScrapRoldao(HttpClient client, SqliteConnection connection)
+    {
+        try
+        {
+            var html = await client.GetStringAsync(@"https://roldao.com.br/ofertas-do-roldao/") ?? throw new Exception("Error in request");
+            var context = BrowsingContext.New(Configuration.Default);
+            var doc = await context.OpenAsync(req => req.Content(html));
+            var divs = doc.QuerySelectorAll(".post-item.isotope-item");
+            var sqlBuilder = new StringBuilder("INSERT INTO Offers (Id, Market, Type, Url, DueDate, CreatedAt) VALUES ");
+            var parameters = new DynamicParameters();
+            int i = 0;
+
+            foreach (var item in divs)
+            {
+                var text = item.QuerySelector(".post-excerpt")?.TextContent.ToLower()!;
+                if (text.Contains("salto") && text.Contains("somente"))
+                {
+                    var link = item.QuerySelector(".post-title")!.QuerySelector("a")!.GetAttribute("href");
+                    var response = await client.GetStringAsync(link) ?? throw new Exception("Error in request");
+                    var pdfDoc = await context.OpenAsync(req => req.Content(response));
+                    var encodedJson = pdfDoc.QuerySelector("#real3d_flipbook_embed-js-extra")!.InnerHtml!.Split("= \"")[1].Split("\";")[0];
+                    var json = encodedJson.Replace("\\", "");
+
+                    var dueDate = DateRegex().Matches(text)[0].Value;
+
+                    JsonNode dom = JsonNode.Parse(json)!;
+                    var pdfLink = dom["pdfUrl"]?.GetValue<string>();
+                    sqlBuilder.Append($"(@Id{i}, @Market{i}, @Type{i}, @Url{i}, @DueDate{i}, @CreatedAt{i}),");
+                    parameters.Add($"Id{i}", await GetHash(pdfLink!));
+                    parameters.Add($"Market{i}", Market.ROLDAO);
+                    parameters.Add($"Type{i}", OfferType.PDF);
+                    parameters.Add($"Url{i}", pdfLink);
+                    parameters.Add($"DueDate{i}", DateTime.ParseExact(dueDate, "dd/MM/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None));
+                    parameters.Add($"CreatedAt{i}", DateTime.Now);
+                    i++;
+                }
+            }
+
+            if (i > 0)
+            {
+                string sqlFinal = sqlBuilder.ToString().TrimEnd(',');
+                await connection.ExecuteAsync(sqlFinal, parameters);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    private static async Task<string> GetHash(string url)
+    {
+        HttpClient httpClient = new();
+        using var response = await httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+
+        using var stream = await response.Content.ReadAsStreamAsync();
+
+        byte[] hashBytes = await SHA256.HashDataAsync(stream);
+
+        return Convert.ToHexString(hashBytes).ToLowerInvariant();
+    }
+
+    public async Task<Exceptional<List<OfferResponseDto>>> GetOffers(Market market, string? lastUpdated)
+    {
+        try
+        {
+            using var connection = new SqliteConnection("Data Source=mydatabase.db;");
+            IEnumerable<Offer> offers;
+            if (lastUpdated is null)
+            {
+                string query = "SELECT Type, Url, DueDate FROM Offers WHERE Market = @Market";
+                offers = await connection.QueryAsync<Offer>(query, new { Market = market });
+            }
+            else
+            {
+                string query = "SELECT Type, Url, DueDate FROM Offers WHERE CreatedAt > @LastUpdate AND Market = @Market";
+                offers = await connection.QueryAsync<Offer>(query, new { LastUpdate = DateTime.Parse(lastUpdated), Market = market });
+            }
+            List<OfferResponseDto> offersDto = [];
+            offers.ForEach((offer) =>
+            {
+                offersDto.Add(new OfferResponseDto(offer.Url, offer.Type, offer.DueDate));
+            });
+            return offersDto;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    public async Task<Exceptional<List<GetMarketsResponseDto>>> GetMarkets()
+    {
+        try
+        {
+            List<GetMarketsResponseDto> responseDtos = [];
+            var elements = System.Enum.GetValues<Market>();
+            TextInfo textInfo = CultureInfo.CurrentCulture.TextInfo;
+            foreach (var item in elements)
+            {
+                string name = textInfo.ToTitleCase(item.ToString().ToLower()).Replace("_", " ");
+                string url = item switch
+                {
+                    Market.ROLDAO => "https://roldao.com.br/wp-content/uploads/2021/09/cropped-favico.jpg",
+                    _ => ""
+                };
+                responseDtos.Add(new GetMarketsResponseDto() { Name = name, Url = url });
+            }
+
+            return responseDtos;
+        }
+        catch(Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    [GeneratedRegex(@"\b\d{2}/\d{2}/\d{4}\b")]
+    private static partial Regex DateRegex();
+}
