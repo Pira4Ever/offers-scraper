@@ -20,9 +20,11 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
 
     public async Task<Exceptional<bool>> ScrapWebsites()
     {
-        using HttpClient client = new();
-        using var connection = new SqliteConnection("Data Source=mydatabase.db;");
-        await connection.ExecuteAsync(@"
+        try
+        {
+            using HttpClient client = new();
+            using var connection = new SqliteConnection("Data Source=mydatabase.db;");
+            await connection.ExecuteAsync(@"
             CREATE TABLE IF NOT EXISTS Offers (
                 Id TEXT PRIMARY KEY,
                 Market INTEGER NOT NULL,
@@ -31,8 +33,20 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                 DueDate TEXT NOT NULL,
                 CreatedAt TEXT NOT NULL
             );");
-        await ScrapRoldao(client, connection);
-        return true;
+            (await ScrapRoldao(client, connection)).Match(
+                Exception: ex => throw new Exception("Error while scraping Roldao", ex),
+                Success: _ => _
+                );
+            (await ScrapSaoVicente(client, connection)).Match(
+                Exception: ex => throw new Exception("Error while scraping Sao Vicente", ex),
+                Success: _ => _
+                );
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
     }
 
     private async Task<Exceptional<bool>> ScrapRoldao(HttpClient client, SqliteConnection connection)
@@ -59,6 +73,9 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                     var json = encodedJson.Replace("\\", "");
 
                     var dueDate = DateRegex().Matches(text)[0].Value;
+                    var date = DateTime.ParseExact(dueDate, "dd/MM/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None);
+
+                    if (date.CompareTo(DateTime.Now) < 0) continue;
 
                     JsonNode dom = JsonNode.Parse(json)!;
                     var pdfLink = dom["pdfUrl"]?.GetValue<string>();
@@ -67,7 +84,7 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                     parameters.Add($"Market{i}", Market.ROLDAO);
                     parameters.Add($"Type{i}", OfferType.PDF);
                     parameters.Add($"Url{i}", pdfLink);
-                    parameters.Add($"DueDate{i}", DateTime.ParseExact(dueDate, "dd/MM/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None));
+                    parameters.Add($"DueDate{i}", date);
                     parameters.Add($"CreatedAt{i}", DateTime.Now);
                     i++;
                 }
@@ -75,10 +92,47 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
 
             if (i > 0)
             {
-                string sqlFinal = sqlBuilder.ToString().TrimEnd(',');
+                string sqlFinal = sqlBuilder.ToString().TrimEnd(',') + " ON CONFLICT(Id) DO NOTHING";
                 await connection.ExecuteAsync(sqlFinal, parameters);
             }
 
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    private async Task<Exceptional<bool>> ScrapSaoVicente(HttpClient client, SqliteConnection connection)
+    {
+        try
+        {
+            var html = await client.GetStringAsync(@"https://www.svicente.com.br/ofertas") ?? throw new Exception("Error in request");
+            var context = BrowsingContext.New(Configuration.Default);
+            var doc = await context.OpenAsync(req => req.Content(html));
+            var anchors = doc.QuerySelectorAll("#Salto .viewFlyer__imageContainer.img_desktop a.is__desktop");
+            var sqlBuilder = new StringBuilder("INSERT INTO Offers (Id, Market, Type, Url, DueDate, CreatedAt) VALUES ");
+            var parameters = new DynamicParameters();
+            int i = 0;
+            foreach (var item in anchors)
+            {
+                var pdfLink = $"https://www.svicente.com.br{item.GetAttribute("href")!}";
+                sqlBuilder.Append($"(@Id{i}, @Market{i}, @Type{i}, @Url{i}, @DueDate{i}, @CreatedAt{i}),");
+                parameters.Add($"Id{i}", await GetHash(pdfLink!));
+                parameters.Add($"Market{i}", Market.SAO_VICENTE);
+                parameters.Add($"Type{i}", OfferType.PDF);
+                parameters.Add($"Url{i}", pdfLink);
+                parameters.Add($"DueDate{i}", DateTime.Now.AddDays(5).Date);
+                parameters.Add($"CreatedAt{i}", DateTime.Now);
+                i++;
+            }
+
+            if (i > 0)
+            {
+                string sqlFinal = sqlBuilder.ToString().TrimEnd(',') + " ON CONFLICT(Id) DO NOTHING";
+                await connection.ExecuteAsync(sqlFinal, parameters);
+            }
             return true;
         }
         catch (Exception ex)
@@ -142,6 +196,7 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                 string url = item switch
                 {
                     Market.ROLDAO => "https://roldao.com.br/wp-content/uploads/2021/09/cropped-favico.jpg",
+                    Market.SAO_VICENTE => "https://www.svicente.com.br/on/demandware.static/Sites-SaoVicente-Site/-/default/dw9fc3abe2/images/favicons/favicon-512x512.png",
                     _ => ""
                 };
                 responseDtos.Add(new GetMarketsResponseDto() { Name = name, Url = url });
