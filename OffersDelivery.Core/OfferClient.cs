@@ -192,14 +192,23 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
             TextInfo textInfo = CultureInfo.CurrentCulture.TextInfo;
             foreach (var item in elements)
             {
-                string name = textInfo.ToTitleCase(item.ToString().ToLower()).Replace("_", " ");
-                string url = item switch
+                string name, url;
+                switch (item)
                 {
-                    Market.ROLDAO => "https://roldao.com.br/wp-content/uploads/2021/09/cropped-favico.jpg",
-                    Market.SAO_VICENTE => "https://www.svicente.com.br/on/demandware.static/Sites-SaoVicente-Site/-/default/dw9fc3abe2/images/favicons/favicon-512x512.png",
-                    _ => ""
-                };
-                responseDtos.Add(new GetMarketsResponseDto() { Name = name, Url = url });
+                    case Market.ROLDAO:
+                        name = "Roldão Atacadista";
+                        url = "https://roldao.com.br/wp-content/uploads/2021/09/cropped-favico.jpg";
+                        break;
+                    case Market.SAO_VICENTE:
+                        name = "São Vicente";
+                        url = "https://www.svicente.com.br/on/demandware.static/Sites-SaoVicente-Site/-/default/dw9fc3abe2/images/favicons/favicon-512x512.png";
+                        break;
+                    default:
+                        name = "";
+                        url = "";
+                        break;
+                }
+                responseDtos.Add(new GetMarketsResponseDto() { Name = name, Url = url, EncodedName = item.ToString() });
             }
 
             return responseDtos;
