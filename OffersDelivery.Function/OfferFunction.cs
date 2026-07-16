@@ -125,4 +125,25 @@ public class OfferFunction(ILogger<OfferFunction> logger, IOfferClient offerClie
             _logger.LogInformation("DeleteExpired finished");
         }
     }
+
+    [Function("DeleteExpiredManual")]
+    public async Task DeleteExpiredManual([HttpTrigger(AuthorizationLevel.Anonymous, "get")] HttpRequestData req)
+    {
+        try
+        {
+            _logger.LogInformation("DeleteExpired started");
+            (await _offerClient.DeleteExpired()).Match(
+                    Success: _ => _,
+                    Exception: ex => throw ex
+                    );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation("DeleteExpired error: {}", ex.Message);
+        }
+        finally
+        {
+            _logger.LogInformation("DeleteExpired finished");
+        }
+    }
 }

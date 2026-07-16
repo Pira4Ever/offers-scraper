@@ -20,4 +20,5 @@ if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("APPLICATIONINSIGHT
 }
 
 builder.Services.AddSingleton<IOfferClient, OfferClient>();
+builder.Services.AddHttpClient();
 builder.Build().Run();

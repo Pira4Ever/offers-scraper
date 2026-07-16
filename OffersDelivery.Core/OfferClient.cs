@@ -14,15 +14,15 @@ using System.Text.RegularExpressions;
 
 namespace OffersDelivery.Core;
 
-public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
+public partial class OfferClient(HttpClient client, ILogger<OfferClient> logger) : IOfferClient
 {
     private readonly ILogger<OfferClient> _logger = logger;
+    private readonly HttpClient _client = client;
 
     public async Task<Exceptional<bool>> ScrapWebsites()
     {
         try
         {
-            using HttpClient client = new();
             using var connection = new SqliteConnection("Data Source=mydatabase.db;");
             await connection.ExecuteAsync(@"
             CREATE TABLE IF NOT EXISTS Offers (
@@ -33,12 +33,16 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                 DueDate TEXT NOT NULL,
                 CreatedAt TEXT NOT NULL
             );");
-            (await ScrapRoldao(client, connection)).Match(
+            (await ScrapRoldao(connection)).Match(
                 Exception: ex => throw new Exception("Error while scraping Roldao", ex),
                 Success: _ => _
                 );
-            (await ScrapSaoVicente(client, connection)).Match(
+            (await ScrapSaoVicente(connection)).Match(
                 Exception: ex => throw new Exception("Error while scraping Sao Vicente", ex),
+                Success: _ => _
+                );
+            (await ScrapPagueMenos(connection)).Match(
+                Exception: ex => throw new Exception("Error while scraping Pague Menos", ex),
                 Success: _ => _
                 );
             return true;
@@ -49,11 +53,11 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
         }
     }
 
-    private async Task<Exceptional<bool>> ScrapRoldao(HttpClient client, SqliteConnection connection)
+    private async Task<Exceptional<bool>> ScrapRoldao(SqliteConnection connection)
     {
         try
         {
-            var html = await client.GetStringAsync(@"https://roldao.com.br/ofertas-do-roldao/") ?? throw new Exception("Error in request");
+            var html = await _client.GetStringAsync(@"https://roldao.com.br/ofertas-do-roldao/") ?? throw new Exception("Error in request");
             var context = BrowsingContext.New(Configuration.Default);
             var doc = await context.OpenAsync(req => req.Content(html));
             var divs = doc.QuerySelectorAll(".post-item.isotope-item");
@@ -67,7 +71,7 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                 if (text.Contains("salto") && text.Contains("somente"))
                 {
                     var link = item.QuerySelector(".post-title")!.QuerySelector("a")!.GetAttribute("href");
-                    var response = await client.GetStringAsync(link) ?? throw new Exception("Error in request");
+                    var response = await _client.GetStringAsync(link) ?? throw new Exception("Error in request");
                     var pdfDoc = await context.OpenAsync(req => req.Content(response));
                     var encodedJson = pdfDoc.QuerySelector("#real3d_flipbook_embed-js-extra")!.InnerHtml!.Split("= \"")[1].Split("\";")[0];
                     var json = encodedJson.Replace("\\", "");
@@ -104,11 +108,11 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
         }
     }
 
-    private async Task<Exceptional<bool>> ScrapSaoVicente(HttpClient client, SqliteConnection connection)
+    private async Task<Exceptional<bool>> ScrapSaoVicente(SqliteConnection connection)
     {
         try
         {
-            var html = await client.GetStringAsync(@"https://www.svicente.com.br/ofertas") ?? throw new Exception("Error in request");
+            var html = await _client.GetStringAsync(@"https://www.svicente.com.br/ofertas") ?? throw new Exception("Error in request");
             var context = BrowsingContext.New(Configuration.Default);
             var doc = await context.OpenAsync(req => req.Content(html));
             var anchors = doc.QuerySelectorAll("#Salto .viewFlyer__imageContainer.img_desktop a.is__desktop");
@@ -126,6 +130,51 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                 parameters.Add($"DueDate{i}", DateTime.Now.AddDays(5).Date);
                 parameters.Add($"CreatedAt{i}", DateTime.Now);
                 i++;
+            }
+
+            if (i > 0)
+            {
+                string sqlFinal = sqlBuilder.ToString().TrimEnd(',') + " ON CONFLICT(Id) DO NOTHING";
+                await connection.ExecuteAsync(sqlFinal, parameters);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    private async Task<Exceptional<bool>> ScrapPagueMenos(SqliteConnection connection)
+    {
+        try
+        {
+            var html = await _client.GetStringAsync(@"https://www.superpaguemenos.com.br/jornal-de-ofertas/") ?? throw new Exception("Error in request");
+            var context = BrowsingContext.New(Configuration.Default);
+            var doc = await context.OpenAsync(req => req.Content(html));
+            var banners = doc.QuerySelectorAll(".showcase-shelf-banner");
+
+            var sqlBuilder = new StringBuilder("INSERT INTO Offers (Id, Market, Type, Url, DueDate, CreatedAt) VALUES ");
+            var parameters = new DynamicParameters();
+            int i = 0;
+            foreach (var banner in banners)
+            {
+                if (banner is null) continue;
+                if (banner.ParentElement!.GetAttribute("data-cidade")!.Contains("Salto - Loja 29"))
+                {
+                    var anchors = banner.GetElementsByTagName("a");
+                    if (anchors.Count < 1) continue;
+                    var link = anchors[0].GetAttribute("href");
+                    if (link!.StartsWith('/')) link = "https://www.superpaguemenos.com.br" + link;
+                    sqlBuilder.Append($"(@Id{i}, @Market{i}, @Type{i}, @Url{i}, @DueDate{i}, @CreatedAt{i}),");
+                    parameters.Add($"Id{i}", await GetHash(link!));
+                    parameters.Add($"Market{i}", Market.PAGUE_MENOS);
+                    parameters.Add($"Type{i}", OfferType.PDF);
+                    parameters.Add($"Url{i}", link!);
+                    parameters.Add($"DueDate{i}", DateTime.Now.AddDays(5).Date);
+                    parameters.Add($"CreatedAt{i}", DateTime.Now);
+                    i++;
+                }
             }
 
             if (i > 0)
@@ -202,6 +251,10 @@ public partial class OfferClient(ILogger<OfferClient> logger) : IOfferClient
                     case Market.SAO_VICENTE:
                         name = "São Vicente";
                         url = "https://www.svicente.com.br/on/demandware.static/Sites-SaoVicente-Site/-/default/dw9fc3abe2/images/favicons/favicon-512x512.png";
+                        break;
+                    case Market.PAGUE_MENOS:
+                        name = "Pague Menos";
+                        url = "https://io.convertiez.com.br/s/superpaguemenos/img/favicon.ico";
                         break;
                     default:
                         name = "";
