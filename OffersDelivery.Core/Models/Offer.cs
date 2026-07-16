@@ -12,6 +12,8 @@ public class Offer
     public string Url { get; set; } = string.Empty;
     public DateTime DueDate { get; set; } = DateTime.Now.AddDays(7);
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public string OfferGroup { get; set; } = string.Empty;
+    public string Pages { get; set; } = string.Empty;
 }
 
 public enum Market
